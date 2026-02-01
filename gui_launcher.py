@@ -14,6 +14,7 @@ import queue
 from pathlib import Path
 import uuid
 from datetime import datetime
+import glob
 
 # gemini_image_generatorをインポート
 try:
@@ -584,26 +585,223 @@ class GeminiGUI:
         if not self.generator or not self.generator.driver:
              messagebox.showwarning("警告", "ブラウザが起動していません。先に画像生成を実行するか、ブラウザを起動してください。")
              return
-             
-        # 確認ダイアログ（ユーザー要望により削除）
-        # if not messagebox.askyesno("確認", "現在のチャット画面から、タスクのプロンプトと一致する画像を保存しますか？"):
-        #     return
 
-        self.add_progress_log("💾 画像の保存処理を開始します...")
-        
-        # 別スレッドで実行（GUIフリーズ防止）
-        threading.Thread(target=self._save_images_thread, daemon=True).start()
+        # ロゴ選択ダイアログを表示
+        self.show_logo_selection_dialog()
 
-    def _save_images_thread(self):
+    def show_logo_selection_dialog(self):
+        """ロゴ選択ダイアログを表示（プレビュー付き）"""
+        # ロゴリストを取得
+        logo_dir = Path(__file__).parent / "logo"
+        logo_list = []
+
+        if logo_dir.exists():
+            extensions = ['*.png', '*.jpg', '*.jpeg', '*.PNG', '*.JPG', '*.JPEG']
+            for ext in extensions:
+                logo_list.extend(glob.glob(str(logo_dir / ext)))
+            logo_list = sorted(logo_list)
+
+        # ダイアログを作成
+        dialog = tk.Toplevel(self.root)
+        dialog.title("ロゴ選択")
+        dialog.geometry("700x500")
+
+        # 説明ラベル
+        ttk.Label(
+            dialog,
+            text="画像に重ねるロゴを選択してください",
+            font=("Arial", 12)
+        ).pack(pady=10)
+
+        # メインフレーム（左右に分割）
+        main_frame = ttk.Frame(dialog)
+        main_frame.pack(fill=tk.BOTH, expand=True, padx=20, pady=10)
+
+        # 左側: ロゴリスト
+        left_frame = ttk.Frame(main_frame)
+        left_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+
+        # スクロールバー
+        scrollbar = ttk.Scrollbar(left_frame)
+        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+
+        # リストボックス
+        logo_listbox = tk.Listbox(
+            left_frame,
+            yscrollcommand=scrollbar.set,
+            font=("Courier", 11),
+            height=15
+        )
+        logo_listbox.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        scrollbar.config(command=logo_listbox.yview)
+
+        # 「ロゴなし」オプションを追加
+        logo_listbox.insert(tk.END, "ロゴなし")
+
+        # ロゴファイルを追加
+        for logo_path in logo_list:
+            logo_listbox.insert(tk.END, os.path.basename(logo_path))
+
+        # デフォルト選択（ロゴなし）
+        logo_listbox.selection_set(0)
+
+        # 右側: プレビュー
+        right_frame = ttk.Frame(main_frame)
+        right_frame.pack(side=tk.RIGHT, fill=tk.BOTH, expand=True, padx=(10, 0))
+
+        ttk.Label(right_frame, text="プレビュー:", font=("Arial", 10, "bold")).pack(pady=(0, 5))
+
+        # プレビューキャンバス
+        preview_canvas = tk.Canvas(right_frame, width=200, height=200, bg='white', relief=tk.SUNKEN, bd=2)
+        preview_canvas.pack()
+
+        # プレビュー用の画像参照を保持（ガベージコレクション防止）
+        preview_image_ref = {'current': None}
+
+        def update_preview(event=None):
+            """プレビューを更新"""
+            selection = logo_listbox.curselection()
+            if not selection:
+                return
+
+            selected_index = selection[0]
+
+            # キャンバスをクリア
+            preview_canvas.delete("all")
+
+            if selected_index == 0:
+                # ロゴなしの場合
+                preview_canvas.create_text(
+                    100, 100,
+                    text="ロゴなし",
+                    font=("Arial", 14),
+                    fill="gray"
+                )
+                preview_image_ref['current'] = None
+            else:
+                # ロゴありの場合
+                try:
+                    logo_path = logo_list[selected_index - 1]
+                    print(f"[DEBUG] プレビュー読み込み: {logo_path}")
+
+                    # PIL Imageで読み込み
+                    from PIL import Image, ImageTk
+                    img = Image.open(logo_path)
+                    print(f"[DEBUG] 元サイズ: {img.size}, モード: {img.mode}")
+
+                    # プレビューサイズに収まるようにリサイズ
+                    max_size = 180
+                    img.thumbnail((max_size, max_size), Image.Resampling.LANCZOS)
+                    print(f"[DEBUG] リサイズ後: {img.size}")
+
+                    # ImageTk.PhotoImageに変換（これが正しい方法）
+                    photo = ImageTk.PhotoImage(img)
+                    print(f"[DEBUG] PhotoImage変換成功")
+
+                    # 参照を保持
+                    preview_image_ref['current'] = photo
+
+                    # キャンバスの中央に配置
+                    preview_canvas.create_image(
+                        100, 100,
+                        image=photo,
+                        anchor=tk.CENTER
+                    )
+                    print(f"[DEBUG] プレビュー表示成功")
+
+                except Exception as e:
+                    print(f"[ERROR] プレビュー失敗: {type(e).__name__}: {e}")
+                    import traceback
+                    traceback.print_exc()
+
+                    preview_canvas.create_text(
+                        100, 100,
+                        text=f"プレビュー失敗\n{type(e).__name__}",
+                        font=("Arial", 10),
+                        fill="red",
+                        width=180
+                    )
+                    preview_image_ref['current'] = None
+
+        # リストボックス選択時にプレビューを更新
+        logo_listbox.bind('<<ListboxSelect>>', update_preview)
+
+        # 初期プレビューを表示
+        update_preview()
+
+        # ボタンフレーム
+        button_frame = ttk.Frame(dialog)
+        button_frame.pack(pady=10)
+
+        def on_ok():
+            """OKボタンが押された時の処理"""
+            selection = logo_listbox.curselection()
+            if not selection:
+                messagebox.showwarning("警告", "ロゴを選択してください")
+                return
+
+            selected_index = selection[0]
+
+            # ロゴパスを決定（絶対パスに変換）
+            if selected_index == 0:
+                # ロゴなし
+                selected_logo_path = None
+                self.add_progress_log("💾 画像の保存処理を開始します（ロゴなし）...")
+            else:
+                # ロゴあり - 絶対パスに変換
+                selected_logo_path = os.path.abspath(logo_list[selected_index - 1])
+                logo_name = os.path.basename(selected_logo_path)
+                self.add_progress_log(f"💾 画像の保存処理を開始します（ロゴ: {logo_name}）...")
+                self.add_progress_log(f"   [DEBUG] ロゴの絶対パス: {selected_logo_path}")
+
+            # ダイアログを閉じる
+            dialog.destroy()
+
+            # 保存処理を実行
+            threading.Thread(
+                target=self._save_images_thread,
+                args=(selected_logo_path,),
+                daemon=True
+            ).start()
+
+        def on_cancel():
+            """キャンセルボタンが押された時の処理"""
+            dialog.destroy()
+
+        # OKボタン
+        ok_button = ttk.Button(
+            button_frame,
+            text="OK",
+            command=on_ok,
+            width=15
+        )
+        ok_button.grid(row=0, column=0, padx=5)
+
+        # キャンセルボタン
+        cancel_button = ttk.Button(
+            button_frame,
+            text="キャンセル",
+            command=on_cancel,
+            width=15
+        )
+        cancel_button.grid(row=0, column=1, padx=5)
+
+        # ダイアログをモーダルにする
+        dialog.transient(self.root)
+        dialog.grab_set()
+
+    def _save_images_thread(self, logo_path=None):
         """画像保存のバックグラウンド処理"""
         try:
              # 現在のタスクリストを渡して保存実行
              # GUI上のタスクリストと同期している self.task_list を使う
              # ログコールバックとして self.add_progress_log を渡すことで、
              # generator側の詳細なログをGUIに表示する
+
              saved_count = self.generator.save_images_from_history(
-                 self.task_list, 
-                 log_callback=self.add_progress_log
+                 self.task_list,
+                 log_callback=self.add_progress_log,
+                 logo_path=logo_path  # 選択されたロゴを渡す
              )
              
              if saved_count > 0:

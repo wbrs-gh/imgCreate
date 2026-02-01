@@ -14,6 +14,7 @@ import base64
 import requests
 from bs4 import BeautifulSoup
 from pathlib import Path
+from PIL import Image
 
 try:
     import undetected_chromedriver as uc
@@ -799,14 +800,15 @@ class GeminiImageGenerator:
                 return f"HTML取得エラー: {str(e)}"
         return "ブラウザが起動していません"
 
-    def save_images_from_history(self, tasks: list, log_callback=None) -> int:
+    def save_images_from_history(self, tasks: list, log_callback=None, logo_path: str = None) -> int:
         """
         チャット履歴から画像を自動保存する
-        
+
         Args:
             tasks: タスクリスト [{'prompt': '...', '保存場所': '...', '名前': '...'}, ...]
             log_callback: ログ出力用コールバック関数 (optional)
-        
+            logo_path: ロゴ画像のパス（オプション）。指定すると画像にロゴを重ねる
+
         Returns:
             保存した画像の数
         """
@@ -912,6 +914,31 @@ class GeminiImageGenerator:
                             log(f"  📥 ダウンロード中: {filename}")
                             if self._download_image_via_browser(img_url, full_path):
                                 log(f"  ✅ 保存完了: {full_path}")
+
+                                # ロゴを適用（絶対パス使用）
+                                if logo_path:
+                                    # 絶対パスに変換
+                                    abs_logo_path = os.path.abspath(logo_path)
+                                    abs_image_path = os.path.abspath(full_path)
+
+                                    log(f"  [DEBUG] logo_path = {abs_logo_path}")
+                                    log(f"  [DEBUG] image_path = {abs_image_path}")
+
+                                    if os.path.exists(abs_logo_path):
+                                        log(f"  🎨 ロゴを適用中: {os.path.basename(abs_logo_path)}")
+
+                                        # log_callbackを渡してadd_logo_to_imageを呼ぶ
+                                        result = self.add_logo_to_image(abs_image_path, abs_logo_path, log_callback=log_callback)
+
+                                        if result:
+                                            log(f"  ✅ ロゴ適用完了")
+                                        else:
+                                            log(f"  ⚠️ ロゴ適用失敗（詳細は上記ログ参照）")
+                                    else:
+                                        log(f"  ⚠️ ロゴファイルが存在しません: {abs_logo_path}")
+                                else:
+                                    log(f"  [DEBUG] ロゴなし - スキップ")
+
                                 saved_count += 1
                             else:
                                 log(f"  ❌ ダウンロード失敗: ブラウザからのデータ取得に失敗")
@@ -949,6 +976,111 @@ class GeminiImageGenerator:
                 print("✓ ブラウザを閉じました")
             except Exception as e:
                 print(f"ブラウザのクローズ中にエラー: {e}")
+
+    def add_logo_to_image(self, image_path: str, logo_path: str, log_callback=None) -> bool:
+        """
+        画像にロゴを重ねる
+
+        Args:
+            image_path: 元画像のパス（絶対パス推奨）
+            logo_path: ロゴ画像のパス（絶対パス推奨）
+            log_callback: ログ出力用コールバック関数
+
+        Returns:
+            成功したらTrue
+        """
+        def log(msg):
+            """ログ出力（log_callbackがあればそれを使い、なければprint）"""
+            if log_callback:
+                log_callback(msg)
+            else:
+                print(msg)
+
+        try:
+            # 絶対パスに変換
+            image_path = os.path.abspath(image_path)
+            logo_path = os.path.abspath(logo_path)
+
+            log(f"  [DEBUG] ロゴ適用開始")
+            log(f"  [DEBUG] 元画像パス: {image_path}")
+            log(f"  [DEBUG] ロゴパス: {logo_path}")
+
+            # ファイルの存在確認
+            if not os.path.exists(image_path):
+                log(f"  [ERROR] 元画像が存在しません: {image_path}")
+                return False
+
+            if not os.path.exists(logo_path):
+                log(f"  [ERROR] ロゴ画像が存在しません: {logo_path}")
+                return False
+
+            log(f"  [DEBUG] ファイル存在確認OK")
+
+            # 元画像を開く
+            log(f"  [DEBUG] 元画像を読み込み中...")
+            base_image = Image.open(image_path)
+            base_width, base_height = base_image.size
+            log(f"  [DEBUG] 元画像サイズ: {base_width}x{base_height}")
+
+            # ロゴを開く
+            log(f"  [DEBUG] ロゴ画像を読み込み中...")
+            logo = Image.open(logo_path)
+            log(f"  [DEBUG] ロゴサイズ: {logo.width}x{logo.height}")
+
+            # ロゴのサイズを元画像の5%に調整（幅基準）
+            logo_target_width = int(base_width * 0.05)
+
+            # 幅が1px以下にならないように
+            if logo_target_width < 1:
+                logo_target_width = 1
+
+            # アスペクト比を維持してリサイズ
+            aspect_ratio = logo.height / logo.width
+            logo_target_height = int(logo_target_width * aspect_ratio)
+            log(f"  [DEBUG] リサイズ後のロゴサイズ: {logo_target_width}x{logo_target_height}")
+
+            log(f"  [DEBUG] ロゴをリサイズ中...")
+            resized_logo = logo.resize((logo_target_width, logo_target_height), Image.Resampling.LANCZOS)
+
+            # 右下の位置を計算（右と下に2%のマージン）
+            margin_right = int(base_width * 0.02)
+            margin_bottom = int(base_height * 0.02)
+
+            x_position = base_width - logo_target_width - margin_right
+            y_position = base_height - logo_target_height - margin_bottom
+            log(f"  [DEBUG] 配置位置: ({x_position}, {y_position})")
+
+            # RGBAモードに変換（透明度対応）して合成
+            log(f"  [DEBUG] 画像モード変換中...")
+            if base_image.mode != 'RGBA':
+                base_image = base_image.convert('RGBA')
+                log(f"  [DEBUG] 元画像をRGBAに変換しました")
+
+            # ロゴもRGBAにする
+            if resized_logo.mode != 'RGBA':
+                resized_logo = resized_logo.convert('RGBA')
+                log(f"  [DEBUG] ロゴをRGBAに変換しました")
+
+            # ロゴを重ねる (maskとして自分自身を指定することで透明部分を考慮)
+            log(f"  [DEBUG] ロゴを合成中...")
+            base_image.paste(resized_logo, (x_position, y_position), resized_logo)
+
+            # 保存 (元のファイルを上書き)
+            log(f"  [DEBUG] 画像を保存中: {image_path}")
+            base_image.save(image_path, 'PNG')
+
+            log(f"  [DEBUG] ロゴ適用完了！")
+            return True
+
+        except Exception as e:
+            log(f"  [ERROR] ロゴ追加エラー: {type(e).__name__}: {e}")
+            import traceback
+            error_details = traceback.format_exc()
+            log(f"  [ERROR] トレースバック:")
+            for line in error_details.split('\n'):
+                if line.strip():
+                    log(f"  {line}")
+            return False
 
     def _download_image_via_browser(self, url: str, save_path: str) -> bool:
         """
